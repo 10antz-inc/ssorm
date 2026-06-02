@@ -1,12 +1,13 @@
 package tests
 
 import (
-	"cloud.google.com/go/civil"
-	"cloud.google.com/go/spanner"
 	"context"
-	"github.com/10antz-inc/ssorm"
 	"testing"
 	"time"
+
+	"cloud.google.com/go/civil"
+	"cloud.google.com/go/spanner"
+	"github.com/10antz-inc/ssorm/v2"
 )
 
 func TestDataTypeBool(t *testing.T) {
@@ -29,13 +30,23 @@ func TestDataTypeBool(t *testing.T) {
 	getDataType := DataTypes{}
 	getDataTypeWhere := DataTypes{}
 	_, err := client.ReadWriteTransaction(ctx, func(ctx context.Context, txn *spanner.ReadWriteTransaction) error {
-		_, err := ssorm.Model(&dataType).Insert(ctx, txn)
-		err = ssorm.Model(&getDataType).Where("DataTypesId = ?", 3).First(ctx, txn)
+		if _, err := ssorm.Model(&dataType).Insert(ctx, txn); err != nil {
+			return err
+		}
+		if err := ssorm.Model(&getDataType).Where("DataTypesId = ?", 3).First(ctx, txn); err != nil {
+			return err
+		}
 		getDataType.DateValue, _ = civil.ParseDate("2021-09-28")
-		_, err = ssorm.Model(&getDataType).Where("DataTypesId = ?", 3).Update(ctx, txn)
-		err = ssorm.Model(&getDataTypeWhere).Where("DateValue = ?", "2021-09-28").First(ctx, txn)
-		ssorm.Model(&dataType).DeleteModel(ctx, txn)
-		return err
+		if _, err := ssorm.Model(&getDataType).Where("DataTypesId = ?", 3).Update(ctx, txn); err != nil {
+			return err
+		}
+		if err := ssorm.Model(&getDataTypeWhere).Where("DateValue = ?", "2021-09-28").First(ctx, txn); err != nil {
+			return err
+		}
+		if _, err := ssorm.Model(&dataType).DeleteModel(ctx, txn); err != nil {
+			return err
+		}
+		return nil
 	})
 
 	if err != nil {

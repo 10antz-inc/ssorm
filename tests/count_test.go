@@ -1,10 +1,11 @@
 package tests
 
 import (
-	"cloud.google.com/go/spanner"
 	"context"
-	"github.com/10antz-inc/ssorm"
 	"testing"
+
+	"cloud.google.com/go/spanner"
+	"github.com/10antz-inc/ssorm/v2"
 )
 
 func TestCountReadWrite(t *testing.T) {

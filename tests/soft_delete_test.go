@@ -1,11 +1,12 @@
 package tests
 
 import (
-	"cloud.google.com/go/spanner"
 	"context"
 	"fmt"
-	"github.com/10antz-inc/ssorm"
 	"testing"
+
+	"cloud.google.com/go/spanner"
+	"github.com/10antz-inc/ssorm/v2"
 )
 
 func TestSoftDeleteModel(t *testing.T) {
@@ -18,13 +19,13 @@ func TestSoftDeleteModel(t *testing.T) {
 	insert := Singers{}
 	insert.SingerId = 12
 	//insert.FirstName = "updateModel"
-	insert.LastName =spanner.NullString{StringVal: "updateFlastNameModel",Valid: true}
+	insert.LastName = spanner.NullString{StringVal: "updateLastNameModel", Valid: true}
 
 	var singers []*Singers
 	singer := Singers{}
 	var count int64
 	var subSingers []*Singer
-	
+
 	_, err := client.ReadWriteTransaction(ctx, func(ctx context.Context, txn *spanner.ReadWriteTransaction) error {
 		err := ssorm.SoftDeleteModel(&singers).Find(ctx, txn)
 		err = ssorm.SoftDeleteModel(&subSingers).Where("SingerId > ?", 12).TableName("Singers").AddSub(Albums{}, "").AddSub(Concerts{}, "SingerId > ?", 12).Find(ctx, txn)
@@ -39,13 +40,13 @@ func TestSoftDeleteModel(t *testing.T) {
 		_, err = ssorm.SoftDeleteModel(&insert).Where("SingerId = ?", 25).DeleteWhere(ctx, txn)
 		_, err = ssorm.Model(&insert).DeleteModel(ctx, txn)
 		if err != nil {
-			t.Fatalf("Error happened when delete singer, got %v", err)
+			t.Fatalf("error deleting singer, got %v", err)
 		}
 		fmt.Println(count)
 		return err
 	})
 
 	if err != nil {
-		t.Fatalf("Error happened when create singer, got %v", err)
+		t.Fatalf("error creating singer, got %v", err)
 	}
 }

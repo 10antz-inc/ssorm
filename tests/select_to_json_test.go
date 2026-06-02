@@ -1,14 +1,17 @@
 package tests
 
 import (
-	"cloud.google.com/go/spanner"
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/10antz-inc/ssorm"
-	"google.golang.org/api/iterator"
 	"strings"
 	"testing"
+
+	"errors"
+
+	"cloud.google.com/go/spanner"
+	"github.com/10antz-inc/ssorm/v2"
+	"google.golang.org/api/iterator"
 )
 
 type ColumnTable struct {
@@ -50,7 +53,7 @@ func TestSelectToJson(t *testing.T) {
 	fmt.Println(string(bytes))
 
 	if err != nil {
-		t.Fatalf("Error happened when search singers, got %v", err)
+		t.Fatalf("error searching singers, got %v", err)
 	}
 }
 
@@ -72,7 +75,7 @@ func TestAutoGenerateOrm(t *testing.T) {
 	err := ssorm.SimpleQueryRead(ctx, rtx, query, nil, &columnTable)
 
 	dataTypes := make(map[string]string)
-	columnNames := []string{}
+	var columnNames []string
 	for i := 0; i < len(columnTable); i++ {
 		columnName := columnTable[i].ColumnName
 		dataType := columnTable[i].SpannerType
@@ -90,7 +93,7 @@ func TestAutoGenerateOrm(t *testing.T) {
 	generate += "}"
 	fmt.Println(generate)
 	if err != nil {
-		t.Fatalf("Error happened when search singers, got %v", err)
+		t.Fatalf("error searching singers, got %v", err)
 	}
 }
 
@@ -99,11 +102,11 @@ func readRows(iter *spanner.RowIterator) []spanner.Row {
 	defer iter.Stop()
 	for {
 		row, err := iter.Next()
-		if err == iterator.Done {
+		if errors.Is(err, iterator.Done) {
 			break
 		}
 		if err != nil {
-			//log.Println("Failed to read data, err = %s", err)
+			break
 		}
 		rows = append(rows, *row)
 	}

@@ -39,21 +39,23 @@ Overview
 Test
 =========
 
-* Configure spanner-emulator && create instance && create database && insert record
+* Run all tests (emulator auto-start → test → stop)
     ```
-    . ./tests/ddl/create_datbase.sh
+    make test
     ```
 
-* Run test
+* Or run manually
     ```
-    go test -v ./tests/...
+    docker compose up -d --wait
+    SPANNER_EMULATOR_HOST=localhost:9010 go test ./... -count=1 -v
+    docker compose down
     ```
 
 Tracing
 =========
 
 ```go
-ssorm.UseTracing()
+ssorm.UseTrace()
 ```
 
 Additional Tracing Option
@@ -62,8 +64,8 @@ Additional Tracing Option
 import (
   "go.opentelemetry.io/otel/trace"
 
-  "github.com/10antz-inc/ssorm"
-  "github.com/10antz-inc/ssorm/ssormotel"
+  "github.com/10antz-inc/ssorm/v2"
+  "github.com/10antz-inc/ssorm/v2/instrumentation/ssormotel"
 )
 
 func main() {
@@ -71,7 +73,7 @@ func main() {
     // add attribute 'db.statement'
     ssormotel.WithQueryStatement(),
     // set the created TraceProvider.
-    ssormotel.WithTraceProvider(provider trace.TraceProvider),
+    ssormotel.WithTracerProvider(provider trace.TracerProvider),
     // add any attribute
     ssormotel.WithAttributes(
       semconv.DBConnectionStringKey.String("projects/.../instances/.../databases/..."),

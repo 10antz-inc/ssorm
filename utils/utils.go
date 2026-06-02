@@ -1,14 +1,49 @@
 package utils
 
 import (
-	"fmt"
 	"reflect"
-	"strings"
-	"time"
+	"sync"
 
 	"cloud.google.com/go/spanner"
 )
 
+// fieldMeta は構造体フィールドの静的（不変）メタデータを保持します。
+// リフレクションのコストを削減するため、型ごとにキャッシュされます。
+type fieldMeta struct {
+	tag     reflect.StructTag // 構造体タグ全体
+	varName string            // Spanner カラム名（spanner タグ or フィールド名）
+	varType reflect.Type      // フィールドの型
+}
+
+// fieldCache は reflect.Type をキーとして fieldMeta スライスをキャッシュする sync.Map です。
+// 同一型に対するリフレクション処理を 1 回で済ませます。
+var fieldCache sync.Map // map[reflect.Type][]fieldMeta
+
+// getFieldMetas は指定された型の全フィールドメタデータを返します。
+// 初回呼び出し時にメタデータを生成してキャッシュし、2 回目以降はキャッシュを返します。
+func getFieldMetas(t reflect.Type) []fieldMeta {
+	if v, ok := fieldCache.Load(t); ok {
+		return v.([]fieldMeta)
+	}
+	metas := make([]fieldMeta, t.NumField())
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		name := f.Tag.Get(SpannerKey)
+		if name == "" {
+			name = f.Name
+		}
+		metas[i] = fieldMeta{tag: f.Tag, varName: name, varType: f.Type}
+	}
+	fieldCache.Store(t, metas)
+	return metas
+}
+
+// GetTableName はモデルからテーブル名を取得します。
+// 対応する型:
+//   - string: そのまま返す
+//   - *Struct: 構造体名を返す
+//   - &[]Struct / &[]*Struct: 要素の構造体名を返す
+//   - Struct: 構造体名を返す
 func GetTableName(model interface{}) string {
 	results := reflect.Indirect(reflect.ValueOf(model))
 
@@ -22,9 +57,8 @@ func GetTableName(model interface{}) string {
 			resultType = resultType.Elem()
 			elem := reflect.New(resultType).Interface()
 			return reflect.TypeOf(elem).Elem().Name()
-		} else {
-			return resultType.Name()
 		}
+		return resultType.Name()
 	}
 
 	if reflect.TypeOf(model).Kind() == reflect.Ptr {
@@ -36,19 +70,23 @@ func GetTableName(model interface{}) string {
 	return results.Type().Name()
 }
 
+// GetDeleteColumnName はモデルから ssorm_key:"delete_time" のカラム名を取得します。
+// ソフトデリート条件の自動付与に使用されます。
+// 対応する型: Struct, *Struct, &[]Struct, &[]*Struct
+// 該当フィールドがない場合は空文字を返します。
 func GetDeleteColumnName(model interface{}) string {
 	results := reflect.Indirect(reflect.ValueOf(model))
 	if kind := results.Kind(); kind == reflect.Slice {
 		resultType := results.Type().Elem()
 		if resultType.Kind() == reflect.Ptr {
 			resultType = resultType.Elem()
-			elem := reflect.New(resultType).Interface()
-			e := reflect.Indirect(reflect.ValueOf(elem))
-			for i := 0; i < e.NumField(); i++ {
-				tag, varName, _, _ := ReflectValues(e, i)
-				if tag.Get(SSORM_TAG_KEY) == SSORM_TAG_DELETE_TIME {
-					return varName
-				}
+		}
+		elem := reflect.New(resultType).Interface()
+		e := reflect.Indirect(reflect.ValueOf(elem))
+		for i := 0; i < e.NumField(); i++ {
+			tag, varName, _, _ := ReflectValues(e, i)
+			if tag.Get(SsormTagKey) == SsormTagDeleteTime {
+				return varName
 			}
 		}
 		return ""
@@ -60,7 +98,7 @@ func GetDeleteColumnName(model interface{}) string {
 		e := reflect.Indirect(reflect.ValueOf(modelValue))
 		for i := 0; i < e.NumField(); i++ {
 			tag, varName, _, _ := ReflectValues(e, i)
-			if tag.Get(SSORM_TAG_KEY) == SSORM_TAG_DELETE_TIME {
+			if tag.Get(SsormTagKey) == SsormTagDeleteTime {
 				return varName
 			}
 		}
@@ -70,7 +108,7 @@ func GetDeleteColumnName(model interface{}) string {
 		e := reflect.Indirect(reflect.ValueOf(model))
 		for i := 0; i < e.NumField(); i++ {
 			tag, varName, _, _ := ReflectValues(e, i)
-			if tag.Get(SSORM_TAG_KEY) == SSORM_TAG_DELETE_TIME {
+			if tag.Get(SsormTagKey) == SsormTagDeleteTime {
 				return varName
 			}
 		}
@@ -79,6 +117,8 @@ func GetDeleteColumnName(model interface{}) string {
 	return ""
 }
 
+// ArrayContains は文字列スライス内に指定文字列が含まれるかを判定します。
+// UpdateColumns / UpdateOmit でカラムの包含・除外判定に使用されます。
 func ArrayContains(arr []string, str string) bool {
 	for _, v := range arr {
 		if v == str {
@@ -88,44 +128,20 @@ func ArrayContains(arr []string, str string) bool {
 	return false
 }
 
+// ReflectValues は構造体の i 番目のフィールドから以下を返します:
+//   - tag: 構造体タグ
+//   - varName: Spanner カラム名（spanner タグがあればその値、なければフィールド名）
+//   - varValue: フィールドの値（interface{} 型）
+//   - varType: フィールドの型
+//
+// 内部的に fieldMeta キャッシュを使用するため、リフレクションコストは初回のみです。
 func ReflectValues(reflectValue reflect.Value, i int) (reflect.StructTag, string, interface{}, reflect.Type) {
-	value := reflect.TypeOf(reflectValue.Interface())
-	tag := value.Field(i).Tag
-	varName := tag.Get(SPANER_KEY)
-	if varName == "" {
-		varName = reflectValue.Type().Field(i).Name
-	}
-	varType := reflectValue.Type().Field(i).Type
-	varValue := reflectValue.Field(i).Interface()
-
-	return tag, varName, varValue, varType
+	m := getFieldMetas(reflectValue.Type())[i]
+	return m.tag, m.varName, reflectValue.Field(i).Interface(), m.varType
 }
 
-func GetTimestampStr(value interface{}) string {
-	timestampStr := "NULL"
-	switch v := value.(type) {
-	case time.Time:
-		if !v.IsZero() {
-			timestampStr = fmt.Sprintf("TIMESTAMP_MILLIS(%d)", v.UnixNano()/int64(time.Millisecond))
-		}
-	case spanner.NullTime:
-		if !v.IsNull() {
-			timestampStr = fmt.Sprintf("TIMESTAMP_MILLIS(%d)", v.Time.UnixNano()/int64(time.Millisecond))
-		}
-	}
-	return timestampStr
-}
-
-func IsTime(value interface{}) bool {
-	switch value.(type) {
-	case time.Time:
-		return true
-	case spanner.NullTime:
-		return true
-	}
-	return false
-}
-
+// IsNullable は値が Spanner の Null 型（NullInt64, NullString 等）であるかを判定します。
+// ポインタ型（*NullInt64 等）にも対応しています。
 func IsNullable(value interface{}) bool {
 	switch value.(type) {
 	case spanner.NullInt64, spanner.NullFloat64, spanner.NullString, spanner.NullDate, spanner.NullTime, spanner.NullRow,
@@ -135,6 +151,8 @@ func IsNullable(value interface{}) bool {
 	return false
 }
 
+// IsValid は Spanner Null 型の Valid フィールドを確認し、値が有効かを返します。
+// nil または非 Null 型の場合は false を返します。
 func IsValid(value interface{}) bool {
 	if value == nil {
 		return false
@@ -167,35 +185,3 @@ func IsValid(value interface{}) bool {
 	}
 	return false
 }
-
-func GetArrayStr(value interface{}, valType reflect.Type) string {
-	var res string
-	var stringVal []string
-	var valFormat string
-	switch valType.String() {
-	case "[]string", "[]*string", "[]spanner.NullString", "[]*spanner.NullString", "[]civil.Date", "[]*civil.Date", "[]spanner.NullDate", "[]*spanner.NullDate":
-		valFormat = `"%v"`
-	default:
-		valFormat = "%v"
-	}
-
-	val := reflect.ValueOf(value)
-	for i := 0; i < val.Len(); i++ {
-		stringVal = append(stringVal, fmt.Sprintf(valFormat, reflect.Indirect(val.Index(i)).Interface()))
-	}
-	elms := strings.Join(stringVal, ",")
-	res = fmt.Sprintf("[%v]", elms)
-	return res
-}
-
-func IsTypeString(valType reflect.Type) bool {
-	if valType.Kind() == reflect.String {
-		return true
-	}
-	switch valType.String() {
-	case "spanner.NullString", "*spanner.NullString", "civil.Date", "spanner.NullDate", "*civil.Date", "*spanner.NullDate":
-		return true
-	}
-	return false
-}
-

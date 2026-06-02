@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"cloud.google.com/go/spanner"
-	"github.com/10antz-inc/ssorm"
+	"github.com/10antz-inc/ssorm/v2"
 )
 
 func TestUpdateModel(t *testing.T) {
@@ -30,7 +30,7 @@ func TestUpdateModel(t *testing.T) {
 	})
 
 	if err != nil {
-		t.Fatalf("Error happened when create singer, got %v", err)
+		t.Fatalf("error creating singer, got %v", err)
 	}
 }
 
@@ -63,7 +63,7 @@ func TestUpdateMap(t *testing.T) {
 	})
 
 	if err != nil {
-		t.Fatalf("Error happened when create singer, got %v", err)
+		t.Fatalf("error creating singer, got %v", err)
 	}
 }
 
@@ -86,6 +86,6 @@ func TestUpdateWhere(t *testing.T) {
 	})
 
 	if err != nil {
-		t.Fatalf("Error happened when create singer, got %v", err)
+		t.Fatalf("error creating singer, got %v", err)
 	}
 }

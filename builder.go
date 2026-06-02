@@ -11,6 +11,8 @@ import (
 	"github.com/10antz-inc/ssorm/v2/utils"
 )
 
+// Builder は Spanner 向け SQL クエリを動的に構築するビルダーです。
+// Model() または SoftDeleteModel() を経由して生成されます。
 type Builder struct {
 	query           string
 	limit           int64
@@ -23,69 +25,81 @@ type Builder struct {
 	subBuilder      *SubBuilder
 	refresh         bool
 	softDelete      bool
-	softDeleteQuery string
 	params          map[string]interface{}
 	queryOptions    *spanner.QueryOptions
 }
 
+// SubBuilder は ARRAY 副問い合わせ（サブクエリ）情報を保持します。
 type SubBuilder struct {
 	subModels  []interface{}
 	conditions []map[string]interface{}
 }
 
+// addSub はサブクエリ対象のモデルと WHERE 条件を追加します。
 func (builder *Builder) addSub(model interface{}, query interface{}, values interface{}) {
 	builder.subBuilder.subModels = append(builder.subBuilder.subModels, model)
 	condition := map[string]interface{}{"query": query, "args": values}
 	builder.subBuilder.conditions = append(builder.subBuilder.conditions, condition)
 }
 
+// setSelects は SELECT 対象のカラムリストを設定します。
 func (builder *Builder) setSelects(query []string) {
 	builder.selects = query
 }
 
+// setOffset は OFFSET 値を設定します。
 func (builder *Builder) setOffset(offset int64) {
 	builder.offset = offset
 }
 
+// setOrder は ORDER BY 句を設定します。
 func (builder *Builder) setOrder(order string) {
 	builder.orders = order
 }
 
+// setWhere は WHERE 条件を設定します。
+// 複数回呼び出すと AND で結合されます（チェーン対応）。
 func (builder *Builder) setWhere(query interface{}, values interface{}) {
-	builder.whereConditions = map[string]interface{}{"query": query, "args": values}
+	args := values.([]interface{})
+	if len(builder.whereConditions) == 0 {
+		builder.whereConditions = map[string]interface{}{"query": query, "args": args}
+		return
+	}
+	// 既存条件に AND で結合
+	existingQuery := builder.whereConditions["query"].(string)
+	existingArgs := builder.whereConditions["args"].([]interface{})
+	builder.whereConditions["query"] = fmt.Sprintf("%s AND %s", existingQuery, query)
+	builder.whereConditions["args"] = append(existingArgs, args...)
 }
 
-func (builder *Builder) setLimit(limit int64) {
-	builder.limit = limit
-}
-
-func (builder *Builder) buildTableName(model ...interface{}) {
-	builder.tableName = utils.GetTableName(model)
-
-}
-
+// buildLimit は LIMIT 句をクエリに追加します。
 func (builder *Builder) buildLimit() {
 	if builder.limit > 0 {
 		builder.query = fmt.Sprintf("%s %s %d", builder.query, "LIMIT", builder.limit)
 	}
 }
 
+// buildOrders は ORDER BY 句をクエリに追加します。
 func (builder *Builder) buildOrders() {
 	if builder.orders != "" {
 		builder.query = fmt.Sprintf("%s %s %s", builder.query, "ORDER BY", builder.orders)
 	}
 }
 
+// buildOffset は OFFSET 句をクエリに追加します。
 func (builder *Builder) buildOffset() {
 	if builder.offset > 0 {
 		builder.query = fmt.Sprintf("%s %s %d", builder.query, "OFFSET", builder.offset)
 	}
 }
 
+// buildWhereCondition は WHERE 句の文字列を構築します。
+// softDelete が有効な場合、DeleteTime IS NULL 条件を自動付与します。
+// ? プレースホルダーは Spanner 名前付きパラメータ (@where_X) に変換されます。
+// スライス型の引数は UNNEST() でラップされます。
 func (builder *Builder) buildWhereCondition(conditions map[string]interface{}, prefix string) string {
-
 	var deleteColumn string
-	if conditions == nil || len(conditions) == 0 {
+	if len(conditions) == 0 {
 		if !builder.softDelete {
 			return ""
 		}
@@ -93,10 +107,10 @@ func (builder *Builder) buildWhereCondition(conditions map[string]interface{}, p
 	if builder.softDelete {
 		deleteColumn = utils.GetDeleteColumnName(builder.model)
 		if deleteColumn != "" {
-			if conditions == nil || len(conditions) == 0 {
+			if len(conditions) == 0 {
 				conditions = map[string]interface{}{}
 				conditions["query"] = fmt.Sprintf("%s IS NULL", deleteColumn)
-				conditions["args"] = []interface{}{}
+				conditions["args"] = []interface{}(nil)
 			} else {
 				if conditions["query"] == "" {
 					conditions["query"] = fmt.Sprintf("%s IS NULL", deleteColumn)
@@ -111,7 +125,7 @@ func (builder *Builder) buildWhereCondition(conditions map[string]interface{}, p
 	query := clause["query"].(string)
 	args := clause["args"].([]interface{})
 
-	buff := bytes.NewBuffer([]byte{})
+	buff := bytes.NewBuffer(nil)
 	i := 0
 
 	for _, s := range query {
@@ -131,6 +145,7 @@ func (builder *Builder) buildWhereCondition(conditions map[string]interface{}, p
 	return buff.String()
 }
 
+// buildCondition は WHERE / ORDER BY / LIMIT / OFFSET 句をクエリに結合します。
 func (builder *Builder) buildCondition() {
 	condition := builder.buildWhereCondition(builder.whereConditions, "")
 	if condition != "" {
@@ -141,12 +156,14 @@ func (builder *Builder) buildCondition() {
 	builder.buildOffset()
 }
 
+// selectQuery は SELECT クエリ文字列を組み立てて返します。
 func (builder *Builder) selectQuery() string {
 	builder.buildSelectQuery()
 	builder.buildCondition()
 	return builder.query
 }
 
+// buildSelectQuery は SELECT 句を生成します。selects が nil の場合は SELECT * になります。
 func (builder *Builder) buildSelectQuery() {
 	if builder.selects != nil {
 		selectQuery := strings.Join(builder.selects, ",")
@@ -156,6 +173,7 @@ func (builder *Builder) buildSelectQuery() {
 	}
 }
 
+// buildSubQuery は ARRAY サブクエリを含む SELECT クエリ文字列を返します。
 func (builder *Builder) buildSubQuery() string {
 	if builder.selects != nil {
 		selectQuery := strings.Join(builder.selects, ",")
@@ -181,13 +199,17 @@ func (builder *Builder) buildSubQuery() string {
 		subQueries = append(subQueries, query)
 
 	}
-	builder.query = fmt.Sprintf("%s, %s, FROM %s", builder.query, strings.Join(subQueries, ","), builder.tableName)
+	builder.query = fmt.Sprintf("%s, %s FROM %s", builder.query, strings.Join(subQueries, ","), builder.tableName)
 
 	builder.buildCondition()
 
 	return builder.query
 }
 
+// buildInsertModelQuery は INSERT INTO ... VALUES ... クエリを生成します。
+// ssorm_key:"create_time" / "update_time" フィールドには CURRENT_TIMESTAMP() が自動設定されます。
+// ssorm_key:"delete_time" フィールドは INSERT 対象外です。
+// モデルがスライスの場合は一括 INSERT クエリになります。
 func (builder *Builder) buildInsertModelQuery() (string, error) {
 	var (
 		values []string
@@ -195,7 +217,7 @@ func (builder *Builder) buildInsertModelQuery() (string, error) {
 		ret    []interface{}
 	)
 
-	builder.query = fmt.Sprintf("INSERT INTO  %s", builder.tableName)
+	builder.query = fmt.Sprintf("INSERT INTO %s", builder.tableName)
 
 	s := reflect.Indirect(reflect.ValueOf(builder.model))
 	if s.Kind() != reflect.Slice {
@@ -218,26 +240,23 @@ func (builder *Builder) buildInsertModelQuery() (string, error) {
 			isSpannerValue := false
 			tag, varName, varValue, _ := utils.ReflectValues(e, i)
 
-			if tag.Get(utils.SSORM_TAG_KEY) == utils.SSORM_TAG_IGNORE_WRITE {
+			if tag.Get(utils.SsormTagKey) == utils.SsormTagIgnoreWrite {
 				continue
 			}
 
-			if utils.IsNullable(varValue) && !utils.IsValid(varValue) && tag.Get(utils.SSORM_TAG_KEY) != utils.SSORM_TAG_NULLABLE_WRITE {
+			if utils.IsNullable(varValue) && !utils.IsValid(varValue) && tag.Get(utils.SsormTagKey) != utils.SsormTagNullableWrite {
 				addColumn = false
 			}
 
-			switch tag.Get(utils.SSORM_TAG_KEY) {
-			case utils.SSORM_TAG_CREATE_TIME:
+			switch tag.Get(utils.SsormTagKey) {
+			case utils.SsormTagCreateTime:
 				isSpannerValue = true
 				varValue = "CURRENT_TIMESTAMP()"
-				break
-			case utils.SSORM_TAG_UPDATE_TIME:
+			case utils.SsormTagUpdateTime:
 				isSpannerValue = true
 				varValue = "CURRENT_TIMESTAMP()"
-				break
-			case utils.SSORM_TAG_DELETE_TIME:
+			case utils.SsormTagDeleteTime:
 				addColumn = false
-				break
 			}
 
 			if addColumn {
@@ -246,10 +265,10 @@ func (builder *Builder) buildInsertModelQuery() (string, error) {
 					builder.params[fmt.Sprintf("%s_%d", varName, j)] = varValue
 
 				} else {
-					vals = append(vals, fmt.Sprintf("%s", varValue))
+					vals = append(vals, varValue.(string))
 				}
 				if j == 0 {
-					cols = append(cols, fmt.Sprintf("%s", varName))
+					cols = append(cols, varName)
 				}
 			}
 
@@ -262,11 +281,14 @@ func (builder *Builder) buildInsertModelQuery() (string, error) {
 	if builder.refresh {
 		builder.query += " THEN RETURN *"
 	}
+
 	return builder.query, nil
 }
 
+// buildUpdateModelQuery は primary キーを条件にした UPDATE ... SET クエリを生成します。
+// ssorm_key:"update_time" フィールドには CURRENT_TIMESTAMP() が自動設定されます。
+// Nullable 型で Valid=false のフィールドは ssorm_key:"nullable_write" の場合のみ null として更新されます。
 func (builder *Builder) buildUpdateModelQuery() (string, error) {
-
 	builder.query = fmt.Sprintf("UPDATE %s SET", builder.tableName)
 	e := reflect.Indirect(reflect.ValueOf(builder.model))
 
@@ -276,47 +298,31 @@ func (builder *Builder) buildUpdateModelQuery() (string, error) {
 	)
 
 	for i := 0; i < e.NumField(); i++ {
-		tag, varName, varValue, varType := utils.ReflectValues(e, i)
+		tag, varName, varValue, _ := utils.ReflectValues(e, i)
 
-		if tag.Get(utils.SSORM_TAG_KEY) == utils.SSORM_TAG_IGNORE_WRITE {
+		if tag.Get(utils.SsormTagKey) == utils.SsormTagIgnoreWrite {
 			continue
 		}
 
 		if utils.IsNullable(varValue) && !utils.IsValid(varValue) {
-			if tag.Get(utils.SSORM_TAG_KEY) == utils.SSORM_TAG_NULLABLE_WRITE {
+			if tag.Get(utils.SsormTagKey) == utils.SsormTagNullableWrite {
 				updateData = append(updateData, fmt.Sprintf("%s=null", varName))
 			}
 			continue
 		}
-		format := "%s=%v"
-		if utils.IsTypeString(varType) {
-			format = "%s=\"%v\""
-		}
 
-		switch tag.Get(utils.SSORM_TAG_KEY) {
-		case utils.SSORM_TAG_PRIMARY:
+		switch tag.Get(utils.SsormTagKey) {
+		case utils.SsormTagPrimary:
 			conditions = append(conditions, fmt.Sprintf("%s=@%s", varName, varName))
 			builder.params[varName] = varValue
-			break
-		case utils.SSORM_TAG_UPDATE_TIME:
-			updateData = append(updateData, fmt.Sprintf(format, varName, "CURRENT_TIMESTAMP()"))
-			break
-		case utils.SSORM_TAG_CREATE_TIME:
-			break
-		case utils.SSORM_TAG_DELETE_TIME:
-			break
+		case utils.SsormTagUpdateTime:
+			updateData = append(updateData, fmt.Sprintf("%s=CURRENT_TIMESTAMP()", varName))
+		case utils.SsormTagCreateTime:
+		case utils.SsormTagDeleteTime:
 		default:
-			//if utils.IsTime(varValue) {
-			//	varValue = utils.GetTimestampStr(varValue)
-			//}
-			//
-			//if varType.Kind() == reflect.Slice || varType.Kind() == reflect.Array {
-			//	varValue = utils.GetArrayStr(varValue, varType)
-			//}
 			updateData = append(updateData, fmt.Sprintf("%s=@%s", varName, varName))
 			builder.params[varName] = varValue
 		}
-
 	}
 
 	if builder.softDelete {
@@ -325,19 +331,22 @@ func (builder *Builder) buildUpdateModelQuery() (string, error) {
 			conditions = append(conditions, fmt.Sprintf("%s IS NULL", deleteColumn))
 		}
 	}
-	builder.query = fmt.Sprintf("%s %s", builder.query, strings.Join(updateData, ","))
-	builder.query = fmt.Sprintf("%s WHERE %s ", builder.query, strings.Join(conditions, " AND "))
 	if len(conditions) == 0 {
 		return "", errors.New("no primary key set")
 	}
+	builder.query = fmt.Sprintf("%s %s", builder.query, strings.Join(updateData, ","))
+	builder.query = fmt.Sprintf("%s WHERE %s", builder.query, strings.Join(conditions, " AND "))
 	if builder.refresh {
 		builder.query += " THEN RETURN *"
 	}
+
 	return builder.query, nil
 }
 
+// buildUpdateColumnQuery は指定カラムのみ更新する UPDATE クエリを生成します。
+// isOmit=true の場合は in に含まれるカラムを除外して更新します（UpdateOmit 用）。
+// isOmit=false の場合は in に含まれるカラムのみ更新します（UpdateColumns 用）。
 func (builder *Builder) buildUpdateColumnQuery(in []string, isOmit bool) (string, error) {
-
 	builder.query = fmt.Sprintf("UPDATE %s SET", builder.tableName)
 	e := reflect.Indirect(reflect.ValueOf(builder.model))
 
@@ -348,29 +357,20 @@ func (builder *Builder) buildUpdateColumnQuery(in []string, isOmit bool) (string
 	)
 
 	for i := 0; i < e.NumField(); i++ {
-		tag, varName, varValue, varType := utils.ReflectValues(e, i)
-		if tag.Get(utils.SSORM_TAG_KEY) == utils.SSORM_TAG_IGNORE_WRITE {
+		tag, varName, varValue, _ := utils.ReflectValues(e, i)
+		if tag.Get(utils.SsormTagKey) == utils.SsormTagIgnoreWrite {
 			continue
 		}
-		format := "%s=%v"
-		if utils.IsTypeString(varType) {
-			format = "%s=\"%v\""
-		}
 
-		switch tag.Get(utils.SSORM_TAG_KEY) {
-		case utils.SSORM_TAG_PRIMARY:
+		switch tag.Get(utils.SsormTagKey) {
+		case utils.SsormTagPrimary:
 			conditions = append(conditions, fmt.Sprintf("%s=@%s", varName, varName))
 			builder.params[varName] = varValue
-			break
-		case utils.SSORM_TAG_CREATE_TIME:
-			break
-		case utils.SSORM_TAG_DELETE_TIME:
-			break
-		case utils.SSORM_TAG_UPDATE_TIME:
-			updateData = append(updateData, fmt.Sprintf(format, varName, "CURRENT_TIMESTAMP()"))
-			break
+		case utils.SsormTagCreateTime:
+		case utils.SsormTagDeleteTime:
+		case utils.SsormTagUpdateTime:
+			updateData = append(updateData, fmt.Sprintf("%s=CURRENT_TIMESTAMP()", varName))
 		default:
-
 			if isOmit {
 				addColumn = !utils.ArrayContains(in, varName)
 			} else {
@@ -389,19 +389,21 @@ func (builder *Builder) buildUpdateColumnQuery(in []string, isOmit bool) (string
 			conditions = append(conditions, fmt.Sprintf("%s IS NULL", deleteColumn))
 		}
 	}
-	builder.query = fmt.Sprintf("%s %s", builder.query, strings.Join(updateData, ","))
-	builder.query = fmt.Sprintf("%s WHERE %s ", builder.query, strings.Join(conditions, " AND "))
 	if len(conditions) == 0 {
 		return "", errors.New("no primary key set")
 	}
+	builder.query = fmt.Sprintf("%s %s", builder.query, strings.Join(updateData, ","))
+	builder.query = fmt.Sprintf("%s WHERE %s", builder.query, strings.Join(conditions, " AND "))
 	if builder.refresh {
 		builder.query += " THEN RETURN *"
 	}
+
 	return builder.query, nil
 }
-func (builder *Builder) buildUpdateParamsQuery(in map[string]interface{}) (string, error) {
 
-	if builder.whereConditions == nil || len(builder.whereConditions) == 0 {
+// buildUpdateParamsQuery は WHERE 条件と任意パラメータマップによる UPDATE クエリを生成します。
+func (builder *Builder) buildUpdateParamsQuery(in map[string]interface{}) (string, error) {
+	if len(builder.whereConditions) == 0 {
 		return "", errors.New("no update condition set")
 	}
 	builder.query = fmt.Sprintf("UPDATE %s SET", builder.tableName)
@@ -417,18 +419,11 @@ func (builder *Builder) buildUpdateParamsQuery(in map[string]interface{}) (strin
 
 	e := reflect.Indirect(reflect.ValueOf(builder.model))
 	for i := 0; i < e.NumField(); i++ {
-		tag, varName, _, varType := utils.ReflectValues(e, i)
-		format := "%s=%v"
-		if utils.IsTypeString(varType) {
-			format = "%s=\"%v\""
-		}
+		tag, varName, _, _ := utils.ReflectValues(e, i)
 
-		switch tag.Get(utils.SSORM_TAG_KEY) {
-		case utils.SSORM_TAG_UPDATE_TIME:
-			updateData = append(updateData, fmt.Sprintf(format, varName, "CURRENT_TIMESTAMP()"))
-			break
-		case utils.SSORM_TAG_DELETE_TIME:
-			break
+		switch tag.Get(utils.SsormTagKey) {
+		case utils.SsormTagUpdateTime:
+			updateData = append(updateData, fmt.Sprintf("%s=CURRENT_TIMESTAMP()", varName))
 		}
 	}
 	builder.query = fmt.Sprintf("%s %s", builder.query, strings.Join(updateData, ","))
@@ -439,31 +434,34 @@ func (builder *Builder) buildUpdateParamsQuery(in map[string]interface{}) (strin
 	if builder.refresh {
 		builder.query += " THEN RETURN *"
 	}
+
 	return builder.query, nil
 }
 
+// buildDeleteModelQuery は primary キーを条件にした DELETE FROM クエリを生成します。
 func (builder *Builder) buildDeleteModelQuery() (string, error) {
-
 	builder.query = fmt.Sprintf("DELETE FROM %s WHERE", builder.tableName)
 	e := reflect.Indirect(reflect.ValueOf(builder.model))
 	var replacement []string
 	for i := 0; i < e.NumField(); i++ {
 		tag, varName, varValue, _ := utils.ReflectValues(e, i)
 
-		if tag.Get(utils.SSORM_TAG_KEY) == utils.SSORM_TAG_PRIMARY {
+		if tag.Get(utils.SsormTagKey) == utils.SsormTagPrimary {
 			replacement = append(replacement, fmt.Sprintf("%s=@%s", varName, varName))
 			builder.params[varName] = varValue
 		}
 	}
-	builder.query = fmt.Sprintf("%s %s", builder.query, strings.Join(replacement, " AND "))
 	if len(replacement) == 0 {
 		return "", errors.New("no primary key set")
 	}
+	builder.query = fmt.Sprintf("%s %s", builder.query, strings.Join(replacement, " AND "))
+
 	return builder.query, nil
 }
 
+// buildDeleteWhereQuery は WHERE 条件指定の DELETE FROM クエリを生成します。
 func (builder *Builder) buildDeleteWhereQuery() (string, error) {
-	if builder.whereConditions == nil || len(builder.whereConditions) == 0 {
+	if len(builder.whereConditions) == 0 {
 		return "", errors.New("no delete condition set")
 	}
 	builder.query = fmt.Sprintf("DELETE FROM %s", builder.tableName)
@@ -472,11 +470,13 @@ func (builder *Builder) buildDeleteWhereQuery() (string, error) {
 	if condition != "" {
 		builder.query = fmt.Sprintf("%s WHERE %s", builder.query, condition)
 	}
+
 	return builder.query, nil
 }
 
+// buildSoftDeleteModelQuery は primary キーを条件にしたソフトデリート UPDATE クエリを生成します。
+// ssorm_key:"delete_time" および "update_time" フィールドに CURRENT_TIMESTAMP() をセットします。
 func (builder *Builder) buildSoftDeleteModelQuery() (string, error) {
-
 	builder.query = fmt.Sprintf("UPDATE %s SET", builder.tableName)
 	e := reflect.Indirect(reflect.ValueOf(builder.model))
 
@@ -486,37 +486,34 @@ func (builder *Builder) buildSoftDeleteModelQuery() (string, error) {
 	)
 
 	for i := 0; i < e.NumField(); i++ {
-		tag, varName, varValue, varType := utils.ReflectValues(e, i)
-		format := "%s=%v"
-		if utils.IsTypeString(varType) {
-			format = "%s=\"%v\""
-		}
-		switch tag.Get(utils.SSORM_TAG_KEY) {
-		case utils.SSORM_TAG_PRIMARY:
+		tag, varName, varValue, _ := utils.ReflectValues(e, i)
+		switch tag.Get(utils.SsormTagKey) {
+		case utils.SsormTagPrimary:
 			conditions = append(conditions, fmt.Sprintf("%s=@%s", varName, varName))
 			builder.params[varName] = varValue
-			break
-		case utils.SSORM_TAG_UPDATE_TIME:
-			updateData = append(updateData, fmt.Sprintf(format, varName, "CURRENT_TIMESTAMP()"))
-			break
-		case utils.SSORM_TAG_CREATE_TIME:
-			break
-		case utils.SSORM_TAG_DELETE_TIME:
-			updateData = append(updateData, fmt.Sprintf(format, varName, "CURRENT_TIMESTAMP()"))
-			break
+		case utils.SsormTagUpdateTime:
+			updateData = append(updateData, fmt.Sprintf("%s=CURRENT_TIMESTAMP()", varName))
+		case utils.SsormTagCreateTime:
+		case utils.SsormTagDeleteTime:
+			updateData = append(updateData, fmt.Sprintf("%s=CURRENT_TIMESTAMP()", varName))
 		}
 
 	}
+	if len(conditions) == 0 {
+		return "", errors.New("no primary key set")
+	}
 	builder.query = fmt.Sprintf("%s %s", builder.query, strings.Join(updateData, ","))
-	builder.query = fmt.Sprintf("%s WHERE %s ", builder.query, strings.Join(conditions, " AND "))
+	builder.query = fmt.Sprintf("%s WHERE %s", builder.query, strings.Join(conditions, " AND "))
 	if builder.refresh {
 		builder.query += " THEN RETURN *"
 	}
+
 	return builder.query, nil
 }
 
+// buildSoftDeleteWhereQuery は WHERE 条件指定のソフトデリート UPDATE クエリを生成します。
 func (builder *Builder) buildSoftDeleteWhereQuery() (string, error) {
-	if builder.whereConditions == nil || len(builder.whereConditions) == 0 {
+	if len(builder.whereConditions) == 0 {
 		return "", errors.New("no delete condition set")
 	}
 	builder.query = fmt.Sprintf("UPDATE %s SET", builder.tableName)
@@ -527,18 +524,12 @@ func (builder *Builder) buildSoftDeleteWhereQuery() (string, error) {
 
 	e := reflect.Indirect(reflect.ValueOf(builder.model))
 	for i := 0; i < e.NumField(); i++ {
-		tag, varName, _, varType := utils.ReflectValues(e, i)
-		format := "%s=%v"
-		if utils.IsTypeString(varType) {
-			format = "%s=\"%v\""
-		}
-		switch tag.Get(utils.SSORM_TAG_KEY) {
-		case utils.SSORM_TAG_UPDATE_TIME:
-			updateData = append(updateData, fmt.Sprintf(format, varName, "CURRENT_TIMESTAMP()"))
-			break
-		case utils.SSORM_TAG_DELETE_TIME:
-			updateData = append(updateData, fmt.Sprintf(format, varName, "CURRENT_TIMESTAMP()"))
-			break
+		tag, varName, _, _ := utils.ReflectValues(e, i)
+		switch tag.Get(utils.SsormTagKey) {
+		case utils.SsormTagUpdateTime:
+			updateData = append(updateData, fmt.Sprintf("%s=CURRENT_TIMESTAMP()", varName))
+		case utils.SsormTagDeleteTime:
+			updateData = append(updateData, fmt.Sprintf("%s=CURRENT_TIMESTAMP()", varName))
 		}
 	}
 	builder.query = fmt.Sprintf("%s %s", builder.query, strings.Join(updateData, ","))
@@ -549,28 +540,7 @@ func (builder *Builder) buildSoftDeleteWhereQuery() (string, error) {
 	if builder.refresh {
 		builder.query += " THEN RETURN *"
 	}
+
 	return builder.query, nil
 }
 
-//func (builder *Builder) BuildWhereParam() map[string]interface{} {
-//	result := make(map[string]interface{})
-//	clause := builder.whereConditions
-//	if clause != nil {
-//		args := clause["args"].([]interface{})
-//		for i := 0; i < len(args); i++ {
-//			result["where_"+strconv.Itoa(i)] = args[i]
-//		}
-//	}
-//
-//	for i, _ := range builder.subBuilder.subModels {
-//		clause = builder.subBuilder.conditions[i]
-//		if clause != nil {
-//			args := clause["args"].([]interface{})
-//			for j := 0; j < len(args); j++ {
-//				result["where_"+fmt.Sprintf("sub_%d_%d", i, j)] = args[j]
-//			}
-//		}
-//	}
-//
-//	return result
-//}

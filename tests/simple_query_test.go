@@ -1,11 +1,12 @@
 package tests
 
 import (
-	"cloud.google.com/go/spanner"
 	"context"
 	"fmt"
-	"github.com/10antz-inc/ssorm"
 	"testing"
+
+	"cloud.google.com/go/spanner"
+	"github.com/10antz-inc/ssorm/v2"
 )
 
 func TestSimpleQueryRead(t *testing.T) {
