@@ -21,6 +21,10 @@ type Singers struct {
 	UpdateTime      time.Time            `spanner:"UpdateTime" ssorm_key:"update_time"`
 }
 
+func (m *Singers) IsNew() bool {
+	return m.CreateTime.IsZero()
+}
+
 type Singer struct {
 	SingerId        int64 `ssorm_key:"primary"`
 	FirstName       string
@@ -63,4 +67,16 @@ type DataTypes struct {
 	CreateTime   time.Time        `spanner:"CreateTime" ssorm_key:"create_time"`
 	UpdateTime   time.Time        `spanner:"UpdateTime" ssorm_key:"update_time"`
 	DeleteTime   spanner.NullTime `spanner:"DeleteTime" ssorm_key:"delete_time"`
+}
+
+type Tags struct {
+	TagId      string `ssorm_key:"primary"`
+	Name       string
+	DeleteTime spanner.NullTime `ssorm_key:"delete_time"`
+	CreateTime time.Time        `ssorm_key:"create_time"`
+	UpdateTime time.Time        `ssorm_key:"update_time"`
+}
+
+func (m *Tags) IsNew() bool {
+	return m.CreateTime.IsZero()
 }
