@@ -18,6 +18,7 @@ Overview
     * SimpleQueryRead
     * SimpleQueryWrite
     * ToRefresh(reflect spanner values (include the generated column) when insert, update, softdelete)
+    * SaveAll (insert or update models with a single BatchUpdate request)
 
 * Supported data type
     * STRING
@@ -48,6 +49,26 @@ Test
     ```
     go test -v ./tests/...
     ```
+
+SaveAll
+=========
+
+`SaveAll` inserts the models whose `IsNew()` is true and updates the others, in order, with a single BatchUpdate request.
+
+```go
+func (m *Singers) IsNew() bool {
+  return m.CreateTime.IsZero()
+}
+
+// models of the same type
+counts, err := ssorm.SaveAll(ctx, txn, []*Singers{singer1, singer2})
+
+// models of different types
+counts, err := ssorm.SaveAll(ctx, txn, []ssorm.Saver{singer, tag})
+```
+
+* When a statement fails, `len(counts)` is the index of the failed model. It is also 0 when the request itself fails.
+* `ToRefresh` is not available. Read an inserted model again before saving it again.
 
 Tracing
 =========

@@ -2,8 +2,11 @@ package ssormotel
 
 import (
 	"context"
+	"fmt"
 	"runtime"
 
+	"cloud.google.com/go/spanner"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.10.0"
 	"go.opentelemetry.io/otel/codes"
@@ -12,11 +15,13 @@ import (
 type (
 	Read func(ctx context.Context) error
 	Write func(ctx context.Context) (int64, error)
+	BatchWrite func(ctx context.Context) ([]int64, error)
 )
 
 type Tracing interface {
 	StartForRead(context.Context, Read) error
 	StartForWrite(context.Context, Write) (int64, error)
+	StartForBatchWrite(context.Context, []spanner.Statement, BatchWrite) ([]int64, error)
 	SetStatement(string)
 	UnsetStatement()
 }
@@ -93,6 +98,34 @@ func (t *tracing) StartForWrite(ctx context.Context, f Write) (int64, error) {
 		return row, err
 	}
 	return row, nil
+}
+
+// StartForBatchWrite records the statements as events, because one attribute is too short for all of them.
+func (t *tracing) StartForBatchWrite(ctx context.Context, statements []spanner.Statement, f BatchWrite) ([]int64, error) {
+	if !trace.SpanFromContext(ctx).IsRecording() {
+		return f(ctx)
+	}
+
+	ctx, span := t.conf.tracer.Start(ctx, t.makeSpanName(), append(
+		[]trace.SpanStartOption{trace.WithAttributes(attribute.Int("db.operation.batch.size", len(statements)))},
+		t.spanOpts...,
+	)...)
+	defer span.End()
+
+	if t.conf.enableQueryStatement {
+		for _, statement := range statements {
+			span.AddEvent("statement", trace.WithAttributes(
+				semconv.DBStatementKey.String(fmt.Sprintf("%s, params: %+v", statement.SQL, statement.Params)),
+			))
+		}
+	}
+
+	counts, err := f(ctx)
+	if err != nil {
+		recordError(ctx, span, err)
+		return counts, err
+	}
+	return counts, nil
 }
 
 func (t *tracing) isEnableStatement() bool {
